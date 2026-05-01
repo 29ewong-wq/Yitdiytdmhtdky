@@ -1,0 +1,246 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>CarScanner Pro: City Rivals</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050505; font-family: 'Inter', sans-serif; color: white; touch-action: none; }
+        canvas { display: block; }
+        .glass { background: rgba(20, 20, 25, 0.8); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        .rarity-glow { filter: drop-shadow(0 0 10px var(--glow-color)); }
+        ::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body>
+
+    <!-- UI: GARAGE -->
+    <div id="ui-garage" class="fixed inset-0 z-10 flex flex-col p-6 bg-gradient-to-b from-zinc-900 to-black">
+        <div class="flex justify-between items-end mb-4">
+            <h1 class="text-4xl font-black italic tracking-tighter">CARSCANNER <span class="text-cyan-400 text-2xl">V2</span></h1>
+            <span class="text-zinc-500 font-mono text-xs">CITY_GRID_CONNECTED</span>
+        </div>
+        
+        <div id="car-list" class="flex-1 flex gap-6 overflow-x-auto py-10 snap-x px-4"></div>
+
+        <div class="grid grid-cols-2 gap-4 mt-auto pb-4">
+            <button onclick="openScanner()" class="bg-white text-black py-4 rounded-2xl font-black active:scale-95 transition-transform flex items-center justify-center gap-2">
+                📸 SCAN CAR
+            </button>
+            <button onclick="startRace()" class="bg-cyan-500 text-black py-4 rounded-2xl font-black active:scale-95 transition-transform">
+                🏎️ START ENGINE
+            </button>
+        </div>
+    </div>
+
+    <!-- UI: SCANNER -->
+    <div id="ui-scanner" class="hidden fixed inset-0 z-20 bg-black">
+        <video id="video" autoplay playsinline class="w-full h-full object-cover opacity-50"></video>
+        <div class="absolute inset-0 flex items-center justify-center">
+            <div class="w-72 h-72 border-2 border-cyan-400 rounded-3xl relative overflow-hidden">
+                <div class="absolute top-0 w-full h-1 bg-cyan-400 shadow-[0_0_15px_cyan] animate-[scan_2s_infinite]"></div>
+            </div>
+        </div>
+        <button onclick="captureCar()" class="absolute bottom-12 left-1/2 -translate-x-1/2 w-20 h-20 bg-white rounded-full border-4 border-zinc-700"></button>
+        <button onclick="closeScanner()" class="absolute top-10 right-10 text-white font-bold">CANCEL</button>
+    </div>
+
+    <!-- UI: HUD -->
+    <div id="ui-hud" class="hidden fixed inset-0 z-30 pointer-events-none p-8">
+        <div class="glass p-4 rounded-xl inline-block">
+            <div class="text-[10px] text-cyan-400 font-black">SPEED</div>
+            <div class="text-4xl font-mono italic" id="speedo">000</div>
+        </div>
+        
+        <div class="absolute bottom-10 left-10 pointer-events-auto">
+            <div id="joystick-base" class="w-32 h-32 bg-white/10 rounded-full flex items-center justify-center">
+                <div id="joystick-knob" class="w-12 h-12 bg-white rounded-full transition-transform duration-75"></div>
+            </div>
+        </div>
+
+        <div class="absolute bottom-10 right-10 pointer-events-auto flex flex-col gap-4">
+            <button id="btn-nitro" class="w-24 h-24 bg-orange-600/80 rounded-full font-black italic text-white shadow-xl">NITRO</button>
+            <button id="btn-brake" class="w-20 h-20 bg-red-600/80 rounded-full font-black text-white">BRAKE</button>
+        </div>
+    </div>
+
+    <script>
+        // --- DATA & STARTERS ---
+        const initialGarage = [
+            { name: "FORD MUSTANG", tier: "LEGENDARY", speed: 220, color: "#ff2d2d", handling: 0.6 },
+            { name: "TOYOTA SUPRA", tier: "EPIC", speed: 200, color: "#ff8c00", handling: 0.9 }
+        ];
+
+        let garage = JSON.parse(localStorage.getItem('cs_v2_garage')) || initialGarage;
+        let selectedIdx = 0;
+        let input = { steer: 0, gas: 0, nitro: false, brake: false };
+
+        function updateGarageUI() {
+            const list = document.getElementById('car-list');
+            list.innerHTML = garage.map((c, i) => `
+                <div onclick="selectedIdx=${i}; updateGarageUI()" class="snap-center min-w-[280px] glass rounded-3xl p-6 transition-all ${i===selectedIdx ? 'border-2 border-cyan-400 scale-105' : 'opacity-40 scale-95'}">
+                    <div class="flex justify-between items-start mb-6">
+                        <span class="text-[10px] font-black px-2 py-1 rounded bg-white text-black uppercase">${c.tier}</span>
+                        <div class="w-4 h-4 rounded-full" style="background:${c.color}; box-shadow:0 0 10px ${c.color}"></div>
+                    </div>
+                    <div class="h-32 flex items-center justify-center mb-6">
+                        <!-- Placeholder for Car Graphics -->
+                        <div class="w-full h-16 rounded-lg opacity-80" style="background: linear-gradient(90deg, transparent, ${c.color}, transparent)"></div>
+                    </div>
+                    <h2 class="text-2xl font-black italic truncate">${c.name}</h2>
+                    <div class="grid grid-cols-2 gap-2 mt-4 opacity-70 font-mono text-xs">
+                        <div>SPD: ${Math.round(c.speed)}</div>
+                        <div>HND: ${Math.round(c.handling * 100)}%</div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // --- CAMERA ---
+        async function openScanner() {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+            document.getElementById('video').srcObject = stream;
+            document.getElementById('ui-scanner').classList.remove('hidden');
+        }
+
+        function closeScanner() {
+            const video = document.getElementById('video');
+            if(video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+            document.getElementById('ui-scanner').classList.add('hidden');
+        }
+
+        function captureCar() {
+            const tiers = ['COMMON', 'RARE', 'EPIC', 'LEGENDARY', 'SECRET'];
+            const t = tiers[Math.floor(Math.random() * tiers.length)];
+            garage.push({
+                name: "SCAN-" + Math.floor(Math.random()*999),
+                tier: t,
+                speed: 140 + (tiers.indexOf(t) * 40),
+                color: '#' + Math.floor(Math.random()*16777215).toString(16),
+                handling: 0.5 + Math.random() * 0.5
+            });
+            localStorage.setItem('cs_v2_garage', JSON.stringify(garage));
+            closeScanner();
+            updateGarageUI();
+        }
+
+        // --- 3D ENGINE ---
+        let scene, camera, renderer, car, buildings = [];
+        let speed = 0;
+
+        function startRace() {
+            document.getElementById('ui-garage').classList.add('hidden');
+            document.getElementById('ui-hud').classList.remove('hidden');
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020205);
+            scene.fog = new THREE.Fog(0x020205, 10, 80);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // The Car
+            const carData = garage[selectedIdx];
+            const carGeo = new THREE.BoxGeometry(1.2, 0.6, 2.5);
+            const carMat = new THREE.MeshStandardMaterial({ 
+                color: carData.color, 
+                metalness: 0.9, 
+                roughness: 0.1,
+                emissive: carData.color,
+                emissiveIntensity: 0.2
+            });
+            car = new THREE.Mesh(carGeo, carMat);
+            scene.add(car);
+
+            // World: Grid & Buildings
+            const grid = new THREE.GridHelper(1000, 100, 0x06b6d4, 0x111111);
+            grid.position.y = -0.3;
+            scene.add(grid);
+
+            // Add Random Buildings
+            for(let i=0; i<60; i++) {
+                const h = 5 + Math.random() * 20;
+                const bGeo = new THREE.BoxGeometry(4, h, 4);
+                const bMat = new THREE.MeshStandardMaterial({ color: 0x111111, wireframe: false });
+                const b = new THREE.Mesh(bGeo, bMat);
+                b.position.set((Math.random()-0.5)*200, h/2 - 0.3, (Math.random()-0.5)*200);
+                scene.add(b);
+                
+                // Neon Windows/Edge
+                const edge = new THREE.EdgesGeometry(bGeo);
+                const line = new THREE.LineSegments(edge, new THREE.LineBasicMaterial({ color: 0x333333 }));
+                line.position.copy(b.position);
+                scene.add(line);
+            }
+
+            const light = new THREE.PointLight(0xffffff, 2, 50);
+            light.position.set(0, 10, 0);
+            scene.add(light);
+            scene.add(new THREE.AmbientLight(0x404040));
+
+            loop();
+        }
+
+        function loop() {
+            requestAnimationFrame(loop);
+            const stats = garage[selectedIdx];
+
+            // Velocity & Physics (Tuned Down)
+            if(input.gas > 0) speed += 0.005 * (input.nitro ? 2.5 : 1);
+            if(input.brake) speed *= 0.85;
+            speed *= 0.985; // Natural slowing
+
+            // Speed Cap based on car stats
+            const max = (stats.speed / 600) * (input.nitro ? 1.5 : 1);
+            if(speed > max) speed = max;
+
+            car.rotation.y += input.steer * (speed * 0.4) * stats.handling;
+            car.position.x += Math.sin(car.rotation.y) * speed;
+            car.position.z += Math.cos(car.rotation.y) * speed;
+
+            // Camera Smoothing
+            const camOffset = new THREE.Vector3(-Math.sin(car.rotation.y)*6, 3, -Math.cos(car.rotation.y)*6);
+            camera.position.lerp(car.position.clone().add(camOffset), 0.1);
+            camera.lookAt(car.position);
+
+            document.getElementById('speedo').innerText = Math.round(speed * 450).toString().padStart(3, '0');
+            renderer.render(scene, camera);
+        }
+
+        // --- CONTROLS ---
+        const knob = document.getElementById('joystick-knob');
+        document.getElementById('joystick-base').ontouchmove = (e) => {
+            const b = e.target.getBoundingClientRect();
+            const t = e.touches[0];
+            const x = (t.clientX - b.left) - 64;
+            const y = (t.clientY - b.top) - 64;
+            const d = Math.min(Math.sqrt(x*x+y*y), 40);
+            const a = Math.atan2(y, x);
+            knob.style.transform = `translate(${Math.cos(a)*d}px, ${Math.sin(a)*d}px)`;
+            input.steer = -Math.cos(a) * (d/40);
+            input.gas = -Math.sin(a) > 0 ? -Math.sin(a) : 0;
+        };
+        document.getElementById('joystick-base').ontouchend = () => {
+            knob.style.transform = 'translate(0,0)';
+            input.steer = 0; input.gas = 0;
+        };
+
+        const setupBtn = (id, key) => {
+            const b = document.getElementById(id);
+            b.ontouchstart = () => input[key] = true;
+            b.ontouchend = () => input[key] = false;
+        };
+        setupBtn('btn-nitro', 'nitro');
+        setupBtn('btn-brake', 'brake');
+
+        updateGarageUI();
+    </script>
+    <style>@keyframes scan { from { top: 0%; } to { top: 100%; } }</style>
+</body>
+</html>
